@@ -45,7 +45,20 @@ abstract class KomaScans : KeiSource() {
     ): SMangaUpdate {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val updatedManga = if (fetchDetails) parseMangaDetails(document, manga.url) else manga
-        val updatedChapters = if (fetchChapters) parseChapters(document) else chapters
+        val updatedChapters = if (fetchChapters) {
+            val chapterDocuments = document.select("a[href*='chapters=']")
+                .map { it.absUrl("href") }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .filter { it != document.location() }
+                .map { url -> client.get(url, Fetch.DOCUMENT).asJsoup() }
+            (listOf(document) + chapterDocuments)
+                .flatMap(::parseChapters)
+                .distinctBy { it.url }
+                .sortedByDescending { it.number ?: Double.NEGATIVE_INFINITY }
+        } else {
+            chapters
+        }
         return SMangaUpdate(updatedManga, updatedChapters)
     }
 
