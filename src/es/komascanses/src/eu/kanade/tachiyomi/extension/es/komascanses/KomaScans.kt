@@ -78,24 +78,47 @@ abstract class KomaScans : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val chapterUrl = getChapterUrl(chapter)
+        val requestedUrl = getChapterUrl(chapter)
+        val requestedPath = requestedUrl.toHttpUrl().encodedPath
+        // Never let a chapter from another locale silently reach the reader.
+        val chapterUrl = when {
+            requestedPath.startsWith("/es/read/") -> requestedUrl
+            Regex("^/(en|ar|de|fr|id|pt|tr)/read/").containsMatchIn(requestedPath) ->
+                requestedUrl.replaceFirst(Regex("^/(en|ar|de|fr|id|pt|tr)/read/"), "/es/read/")
+            else -> return emptyList()
+        }
+
         val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
-        val selectors = listOf(
-            "img[src*='media.komascans.com/chapters/']",
-            "img[data-src*='media.komascans.com/chapters/']",
-            "img[data-original*='media.komascans.com/chapters/']",
-            "img[src*='/chapters/']",
-            "img[data-src*='/chapters/']",
-        )
-        val images = selectors.flatMap { document.select(it) }.distinct()
-        return images.mapIndexedNotNull { index, image ->
-            val url = image.attr("abs:src")
-                .ifBlank { image.attr("abs:data-src") }
-                .ifBlank { image.attr("abs:data-original") }
-                .takeIf { it.startsWith("http") }
-                ?: return@mapIndexedNotNull null
-            Page(index, chapterUrl, url)
-        }.distinctBy { it.imageUrl }
+        val chapterPath = chapterUrl.toHttpUrl().encodedPath
+        if (!chapterPath.startsWith("/es/read/")) return emptyList()
+
+        // KOMA lazy-loads reader images. Prefer the real lazy URL over a
+        // possible placeholder in src, and keep only chapter-page assets.
+        val images = document.select(
+            "main img, article img, img[src*='/chapters/'], img[data-src*='/chapters/'], img[data-original*='/chapters/'], img[data-lazy-src*='/chapters/']",
+        ).distinct()
+
+        val pageUrls = images.mapNotNull { image ->
+            val candidates = listOf(
+                image.attr("data-src"),
+                image.attr("data-original"),
+                image.attr("data-lazy-src"),
+                image.attr("src"),
+                image.attr("data-srcset").substringBefore(',').substringBefore(' '),
+                image.attr("srcset").substringBefore(',').substringBefore(' '),
+            )
+            candidates.firstNotNullOfOrNull { candidate ->
+                candidate.trim().takeIf { it.startsWith("http") || it.startsWith("/") }
+                    ?.let { image.absUrl(if (it == image.attr("src")) "src" else "data-src").takeIf(String::isNotBlank) ?: it }
+            }?.let { url ->
+                when {
+                    url.startsWith("http") -> url
+                    else -> image.baseUri().toHttpUrl().resolve(url)?.toString()
+                }
+            }?.takeIf { it.contains("/chapters/") }
+        }.distinct()
+
+        return pageUrls.mapIndexed { index, url -> Page(index, chapterUrl, url) }
     }
 
     private fun parseMangaList(document: Document): MangasPage {
