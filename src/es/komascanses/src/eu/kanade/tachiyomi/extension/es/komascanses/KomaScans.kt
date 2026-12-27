@@ -46,16 +46,26 @@ abstract class KomaScans : KeiSource() {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val updatedManga = if (fetchDetails) parseMangaDetails(document, manga.url) else manga
         val updatedChapters = if (fetchChapters) {
-            val seriesSlug = manga.url.substringAfterLast('/').substringBefore('?')
             val seriesUrl = getMangaUrl(manga).toHttpUrl()
+            val seriesSlug = Regex("/es/series/([^/?#]+)")
+                .find(seriesUrl.encodedPath)?.groupValues?.get(1)
+                ?: seriesUrl.pathSegments.lastOrNull { it.isNotBlank() }.orEmpty()
+            val paginationUrls = document.select("a[href*='chapters=']")
+                .map { it.absUrl("href") }
+                .filter { it.isNotBlank() && it.toHttpUrl().encodedPath == seriesUrl.encodedPath }
+                .distinct()
             val pageCount = Regex("(?i)page\\s+\\d+\\s+of\\s+(\\d+)")
                 .find(document.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: 1
-            val chapterDocuments = (2..pageCount).map { page ->
-                val pageUrl = seriesUrl.newBuilder()
-                    .setQueryParameter("chapters", page.toString())
-                    .build()
-                client.get(pageUrl, Fetch.DOCUMENT).asJsoup()
+            val pageUrls = if (paginationUrls.isNotEmpty()) {
+                paginationUrls
+            } else {
+                (2..pageCount).map { page ->
+                    seriesUrl.newBuilder().setQueryParameter("chapters", page.toString()).build().toString()
+                }
+            }
+            val chapterDocuments = pageUrls.map { url ->
+                client.get(url, Fetch.DOCUMENT).asJsoup()
             }
             (listOf(document) + chapterDocuments)
                 .flatMap { page -> parseChapters(page, seriesSlug) }
@@ -144,7 +154,12 @@ abstract class KomaScans : KeiSource() {
     }
 
     private fun parseChapters(document: Document, seriesSlug: String): List<SChapter> =
-        document.select("a[href*='/es/read/$seriesSlug/']")
+        document.select("a[href*='/es/read/']")
+            .filter { link ->
+                val path = link.attr("abs:href").toHttpUrlOrNull()?.encodedPath
+                    ?: link.attr("href").substringBefore('?')
+                path.startsWith("/es/read/$seriesSlug/")
+            }
             .mapNotNull { link ->
                 val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val name = link.text().trim().ifBlank { link.attr("title").trim() }
