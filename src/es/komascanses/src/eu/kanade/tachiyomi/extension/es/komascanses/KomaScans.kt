@@ -136,7 +136,7 @@ abstract class KomaScans : KeiSource() {
                     this.name = name
                     number = Regex(
                         "(?i)(?:cap[ií]tulo|cap|ch\\.?)[^0-9]*(\\d+(?:\\.\\d+)?)",
-                    ).find(name)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: -1f
+                    ).find(name)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                 }
             }.distinctBy { it.url }.sortedByDescending { it.number ?: Double.NEGATIVE_INFINITY }
 }
