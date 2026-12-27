@@ -134,9 +134,9 @@ abstract class KomaScans : KeiSource() {
                 SChapter.create().apply {
                     setUrlWithoutDomain(href)
                     this.name = name
-                    chapter_number = Regex(
+                    number = Regex(
                         "(?i)(?:cap[ií]tulo|cap|ch\\.?)[^0-9]*(\\d+(?:\\.\\d+)?)",
                     ).find(name)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: -1f
                 }
-            }.distinctBy { it.url }.sortedByDescending { it.chapter_number }
+            }.distinctBy { it.url }.sortedByDescending { it.number ?: Double.NEGATIVE_INFINITY }
 }
