@@ -99,23 +99,19 @@ abstract class KomaScans : KeiSource() {
         ).distinct()
 
         val pageUrls = images.mapNotNull { image ->
-            val candidates = listOf(
-                image.attr("data-src"),
-                image.attr("data-original"),
-                image.attr("data-lazy-src"),
-                image.attr("src"),
-                image.attr("data-srcset").substringBefore(',').substringBefore(' '),
-                image.attr("srcset").substringBefore(',').substringBefore(' '),
-            )
-            candidates.firstNotNullOfOrNull { candidate ->
-                candidate.trim().takeIf { it.startsWith("http") || it.startsWith("/") }
-                    ?.let { image.absUrl(if (it == image.attr("src")) "src" else "data-src").takeIf(String::isNotBlank) ?: it }
-            }?.let { url ->
-                when {
-                    url.startsWith("http") -> url
-                    else -> image.baseUri().toHttpUrl().resolve(url)?.toString()
+            val directUrl = listOf("data-src", "data-original", "data-lazy-src", "src")
+                .firstNotNullOfOrNull { attribute ->
+                    image.absUrl(attribute).takeIf { it.isNotBlank() && it.contains("/chapters/") }
                 }
-            }?.takeIf { it.contains("/chapters/") }
+            val srcsetUrl = listOf("data-srcset", "srcset")
+                .asSequence()
+                .map { image.attr(it).substringBefore(',').trim().substringBefore(' ') }
+                .filter { it.isNotBlank() }
+                .mapNotNull { candidate ->
+                    image.baseUri().toHttpUrl().resolve(candidate)?.toString()
+                }
+                .firstOrNull { it.contains("/chapters/") }
+            directUrl ?: srcsetUrl
         }.distinct()
 
         return pageUrls.mapIndexed { index, url -> Page(index, chapterUrl, url) }
