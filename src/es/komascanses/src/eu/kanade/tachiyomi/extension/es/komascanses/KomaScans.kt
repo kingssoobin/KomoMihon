@@ -46,14 +46,19 @@ abstract class KomaScans : KeiSource() {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val updatedManga = if (fetchDetails) parseMangaDetails(document, manga.url) else manga
         val updatedChapters = if (fetchChapters) {
-            val chapterDocuments = document.select("a[href*='chapters=']")
-                .map { it.absUrl("href") }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .filter { it != document.location() }
-                .map { url -> client.get(url, Fetch.DOCUMENT).asJsoup() }
+            val seriesSlug = manga.url.substringAfterLast('/').substringBefore('?')
+            val seriesUrl = getMangaUrl(manga).toHttpUrl()
+            val pageCount = Regex("(?i)page\\s+\\d+\\s+of\\s+(\\d+)")
+                .find(document.text())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: 1
+            val chapterDocuments = (2..pageCount).map { page ->
+                val pageUrl = seriesUrl.newBuilder()
+                    .setQueryParameter("chapters", page.toString())
+                    .build()
+                client.get(pageUrl, Fetch.DOCUMENT).asJsoup()
+            }
             (listOf(document) + chapterDocuments)
-                .flatMap(::parseChapters)
+                .flatMap { page -> parseChapters(page, seriesSlug) }
                 .distinctBy { it.url }
                 .sortedByDescending { it.number ?: Double.NEGATIVE_INFINITY }
         } else {
@@ -138,8 +143,8 @@ abstract class KomaScans : KeiSource() {
         }
     }
 
-    private fun parseChapters(document: Document): List<SChapter> =
-        document.select("a[href*='/es/read/']")
+    private fun parseChapters(document: Document, seriesSlug: String): List<SChapter> =
+        document.select("a[href*='/es/read/$seriesSlug/']")
             .mapNotNull { link ->
                 val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val name = link.text().trim().ifBlank { link.attr("title").trim() }
