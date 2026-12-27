@@ -1,0 +1,142 @@
+package eu.kanade.tachiyomi.extension.es.komascanses
+
+import eu.kanade.tachiyomi.source.model.FilterList
+import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.get
+import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.asJsoup
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+
+@Source
+abstract class KomaScans : KeiSource() {
+    override val supportsLatest = true
+
+    override suspend fun getPopularMangaList(page: Int): MangasPage =
+        parseMangaList(client.get("$baseUrl/es/browse?page=$page", Fetch.DOCUMENT).asJsoup())
+
+    override suspend fun getLatestMangaList(page: Int): MangasPage =
+        parseMangaList(client.get("$baseUrl/es/latest?page=$page", Fetch.DOCUMENT).asJsoup())
+
+    override suspend fun getSearchMangaList(
+        page: Int,
+        query: String,
+        filters: FilterList,
+    ): MangasPage {
+        val url = "$baseUrl/es/browse".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .addQueryParameter("page", page.toString())
+            .build()
+        return parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup())
+    }
+
+    override suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val updatedManga = if (fetchDetails) parseMangaDetails(document, manga.url) else manga
+        val updatedChapters = if (fetchChapters) parseChapters(document) else chapters
+        return SMangaUpdate(updatedManga, updatedChapters)
+    }
+
+    override suspend fun getPageList(chapter: SChapter): List<Page> {
+        val chapterUrl = getChapterUrl(chapter)
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
+        val selectors = listOf(
+            "img[src*='media.komascans.com/chapters/']",
+            "img[data-src*='media.komascans.com/chapters/']",
+            "img[data-original*='media.komascans.com/chapters/']",
+            "img[src*='/chapters/']",
+            "img[data-src*='/chapters/']",
+        )
+        val images = selectors.flatMap { document.select(it) }.distinct()
+        return images.mapIndexedNotNull { index, image ->
+            val url = image.attr("abs:src")
+                .ifBlank { image.attr("abs:data-src") }
+                .ifBlank { image.attr("abs:data-original") }
+                .takeIf { it.startsWith("http") }
+                ?: return@mapIndexedNotNull null
+            Page(index, chapterUrl, url)
+        }.distinctBy { it.imageUrl }
+    }
+
+    private fun parseMangaList(document: Document): MangasPage {
+        val mangas = document.select("a[href*='/es/series/']")
+            .mapNotNull(::parseMangaCard)
+            .distinctBy { it.url }
+        val hasNext = document.selectFirst(
+            "a[rel=next], a[aria-label*=Siguiente], a[href*='page=']",
+        ) != null
+        return MangasPage(mangas, hasNext)
+    }
+
+    private fun parseMangaCard(link: Element): SManga? {
+        val href = link.attr("href").takeIf { it.contains("/es/series/") } ?: return null
+        val image = link.selectFirst("img")
+        val title = link.selectFirst("h1, h2, h3, h4, [class*=title]")?.text()
+            ?.takeIf { it.isNotBlank() }
+            ?: image?.attr("alt")?.takeIf { it.isNotBlank() }
+            ?: link.attr("title").takeIf { it.isNotBlank() }
+            ?: link.text().takeIf { it.isNotBlank() }
+            ?: return null
+
+        return SManga.create().apply {
+            setUrlWithoutDomain(href)
+            this.title = title.trim()
+            thumbnailUrl = image?.let {
+                it.attr("abs:src").ifBlank { it.attr("abs:data-src") }
+            }?.takeIf { it.startsWith("http") }
+        }
+    }
+
+    private fun parseMangaDetails(document: Document, path: String): SManga {
+        val title = document.selectFirst("main h1, article h1, h1")?.text()
+            ?.takeIf { it.isNotBlank() }
+            ?: document.title().substringBefore("|").substringBefore("–").trim()
+        val description = document.selectFirst("meta[name=description]")?.attr("content")
+            ?.takeIf { it.isNotBlank() }
+            ?: document.select("main p, article p").joinToString("\n") { it.text() }
+        val cover = document.selectFirst("meta[property=og:image]")?.attr("content")
+            ?: document.selectFirst("main img, article img")?.attr("abs:src")
+        val genres = document.select("a[href*='genre'], a[href*='genero']")
+            .map { it.text().trim() }.filter { it.isNotBlank() }.distinct()
+        val statusText = document.text()
+        return SManga.create().apply {
+            setUrlWithoutDomain(path)
+            this.title = title
+            this.description = description
+            thumbnailUrl = cover?.takeIf { it.startsWith("http") }
+            this.genres = genres
+            status = when {
+                statusText.contains("finalizado", true) || statusText.contains("completado", true) -> SManga.Status.COMPLETED
+                statusText.contains("en emisión", true) || statusText.contains("en curso", true) -> SManga.Status.ONGOING
+                else -> SManga.Status.UNKNOWN
+            }
+        }
+    }
+
+    private fun parseChapters(document: Document): List<SChapter> =
+        document.select("a[href*='/es/read/']")
+            .mapNotNull { link ->
+                val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = link.text().trim().ifBlank { link.attr("title").trim() }
+                if (name.isBlank()) return@mapNotNull null
+                SChapter.create().apply {
+                    setUrlWithoutDomain(href)
+                    this.name = name
+                    chapter_number = Regex(
+                        "(?i)(?:cap[ií]tulo|cap|ch\\.?)[^0-9]*(\\d+(?:\\.\\d+)?)",
+                    ).find(name)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: -1f
+                }
+            }.distinctBy { it.url }.sortedByDescending { it.chapter_number }
+}
