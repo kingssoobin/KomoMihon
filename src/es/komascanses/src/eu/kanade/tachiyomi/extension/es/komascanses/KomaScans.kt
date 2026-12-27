@@ -156,9 +156,9 @@ abstract class KomaScans : KeiSource() {
     private fun parseChapters(document: Document, seriesSlug: String): List<SChapter> =
         document.select("a[href*='/es/read/']")
             .filter { link ->
-                val path = link.attr("abs:href").toHttpUrlOrNull()?.encodedPath
-                    ?: link.attr("href").substringBefore('?')
-                path.startsWith("/es/read/$seriesSlug/")
+                val pathAfterRead = link.attr("href").substringAfter("/es/read/", "")
+                    .substringBefore('?').substringBefore('#')
+                pathAfterRead.startsWith("$seriesSlug/")
             }
             .mapNotNull { link ->
                 val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
